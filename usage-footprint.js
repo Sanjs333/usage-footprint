@@ -4409,15 +4409,31 @@
     return file ? `/characters/${encodeURIComponent(file)}` : null;
   }
 
-  function resolveUserProfile(context, doc) {
-    const name = context?.name1 || "我";
-    const avatars = [];
-    const userImg = doc?.querySelector?.(
-      '#user_avatar_block .avatar.selected img, .mes[is_user="true"] .avatar img',
-    );
-    const domSrc = userImg?.getAttribute?.("src");
-    if (domSrc) avatars.push(domSrc);
-    return { id: "user:self", name, avatars };
+  function resolveUserProfile(context, doc, helper) {
+    let name = context?.name1 || "我";
+    let src;
+    try {
+      name = helper?.getCurrentPersonaName?.() || name;
+      const avatarId = helper?.getCurrentPersonaId?.();
+      // Resolve the current selection independently of the persona list and chat DOM.
+      if (avatarId) {
+        src = context?.getThumbnailUrl?.("persona", avatarId)
+          || `/User%20Avatars/${encodeURIComponent(avatarId)}`;
+      } else {
+        src = helper?.getPersonaAvatarPath?.("current");
+      }
+    } catch {
+      // Older or partially loaded helper versions can still use the rendered avatar.
+    }
+    if (!src) {
+      const selected = doc?.querySelector?.(
+        "#user_avatar_block .avatar-container.selected .avatar img, #user_avatar_block .avatar.selected img",
+      );
+      src = selected?.getAttribute?.("src") || doc?.querySelector?.(
+        '.mes[is_user="true"]:not([force_avatar="true"]) .avatar img',
+      )?.getAttribute?.("src");
+    }
+    return { id: "user:self", name, avatars: src ? [src] : [] };
   }
 
   function resolveSubjectVisual(id, fallbackName, fallbackType, context) {
@@ -5275,7 +5291,7 @@
     return btoa(chunks.join(""));
   }
 
-  function createStorage({ fetch, getHeaders, locks = null }) {
+  function createStorage({ fetch, getHeaders, locks = null, tauriTavern = false }) {
     let queue = Promise.resolve();
 
     async function request(path, options) {
@@ -5292,6 +5308,8 @@
     }
 
     async function getAccount() {
+      // TT stores user files under default-user and does not register /api/users/me.
+      if (tauriTavern) return "default-user";
       const path = "/api/users/me";
       const response = await request(path, { method: "GET", cache: "no-store" });
       if (!response.ok) throw new Error(`GET ${path} failed (HTTP ${response.status})`);
@@ -5566,6 +5584,7 @@
       fetch: host.fetch.bind(host),
       getHeaders: () => events.getRequestHeaders(),
       locks: host.navigator?.locks ?? null,
+      tauriTavern: typeof host.__TAURITAVERN__?.invoke?.safeInvoke === "function",
     });
     const drafts = createDraftStore(() => host.indexedDB);
     const pending = new Map();
@@ -5582,6 +5601,7 @@
     let write = null;
     let retryAt = 0;
     let retryDelay = 0;
+    let syncFailure = "";
     let saveDue = 0;
     let nextSaveAt = 0;
     let account = null;
@@ -6076,9 +6096,9 @@
       const syncStatus = write
         ? { state: "saving", message: "正在同步到酒馆用户目录。" }
         : retryDelay
-          ? { state: "error", message: draftError && unstaged.size
-              ? "服务器写入失败，部分记录仅在本页内存中，请勿刷新。"
-              : "服务器写入失败，浏览器中的待同步记录已保留。" }
+          ? { state: "error", message: syncFailure + (unstaged.size
+              ? "部分记录尚未保存在浏览器中，请勿刷新。"
+              : "浏览器中的待同步记录已保留。") }
           : pending.size
             ? draftError && unstaged.size
               ? { state: "local", message: "部分待同步记录仅在本页内存中。" }
@@ -6093,7 +6113,7 @@
             : syncStatus;
 
       return {
-        userProfile: resolveUserProfile(ctx, doc),
+        userProfile: resolveUserProfile(ctx, doc, host.TavernHelper ?? frame.TavernHelper),
         cardArtwork: cardArtworkFor(scope === "subject" ? activeSubject : currentSubject),
         scope,
         selectedSubjectId,
@@ -6415,6 +6435,7 @@
         return Promise.resolve();
       }
       clearSaveTimer();
+      let failureMessage = "无法确认当前酒馆账号。";
       write = Promise.resolve().then(async () => {
         const handle = await storage.getAccount();
         if (handle !== await initializeDrafts(handle))
@@ -6432,6 +6453,7 @@
           .catch(() => ({ allowed: true, nextAt: time + SAVE_MS }));
         nextSaveAt = slot.nextAt;
         if (!slot.allowed || (!force && (disposed || freeze || doc.visibilityState !== "visible"))) return;
+        failureMessage = "无法读取或写入酒馆统计文件。";
         const { snapshots, changedMonths } = await storage.save(batch);
         for (const [key, records] of snapshots) setMonthSnapshot(key, records);
         if (changedMonths.length) notifyUpdates({ type: "saved", months: changedMonths });
@@ -6440,7 +6462,9 @@
         removeUnchanged(unstaged, batch);
         saveDue = pending.size ? nextSaveAt : 0;
         retryAt = retryDelay = 0;
+        syncFailure = "";
       }).catch((error) => {
+        syncFailure = failureMessage;
         if (!retryDelay)
           console.warn(`[${NAME}] 统计暂未写入用户目录：`, error);
         retryDelay = retryDelay
@@ -6664,6 +6688,8 @@
     });
     for (const event of ["CHAT_CHANGED", "GROUP_UPDATED", "CHARACTER_RENAMED"])
       onEvent(event, () => syncContext());
+    for (const event of ["PERSONA_CHANGED", "PERSONA_RENAMED"])
+      onEvent(event, () => scheduleRender(true));
     onEvent("MESSAGE_SENT", (index) => {
       const context = getContext();
       const message = context.chat?.[index];
