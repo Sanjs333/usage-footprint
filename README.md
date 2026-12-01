@@ -7,7 +7,7 @@ SillyTavern 酒馆助手全局脚本。记录活跃时长、生成用时和聊�
 1. 在**酒馆助手 → 脚本库 → 全局脚本**中新建「使用足迹」脚本，把下面这一行粘贴到代码框。
 
    ```js
-   import "https://cdn.jsdelivr.net/gh/Sanjs333/usage-footprint@main/usage-footprint.js";
+   import "https://cdn.jsdelivr.net/gh/sanjs333/usage-footprint@main/usage-footprint.js";
    ```
 
 2. 保存并启用，刷新酒馆。点输入框旁的魔杖菜单 → **使用足迹**。只保留一个启用的版本，不要同时运行测试版和发布版。
